@@ -1,21 +1,18 @@
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel
-import joblib
+from pydantic import BaseModel, Field
+from app.ml_model import model
 import json
 import time
 from sqlalchemy.orm import Session
 
-from database import SessionLocal, User, Prediction
-from auth import get_user_by_api_key, hash_password, generate_api_key
-from fastapi.staticfiles import StaticFiles
+from app.database import SessionLocal, User, Prediction
+from app.auth import get_user_by_api_key, hash_password, generate_api_key, hash_api_key
 
 # ---------- APP SETUP ----------
 app = FastAPI(title="Secure Prediction API")
-app.mount("/", StaticFiles(directory=".", html=True), name="static")
 
-# ---------- LOAD ML MODEL ----------
-model = joblib.load("model.pkl")
+
 
 # ---------- DATABASE DEPENDENCY ----------
 def get_db():
@@ -26,28 +23,35 @@ def get_db():
         db.close()
 
 # ---------- INPUT SCHEMA ----------
+class SignupInput(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+
 class PredictionInput(BaseModel):
-    study_hours: float
-    attendance: float
-    prev_grade: float
+    study_hours: float = Field(ge=0, le=24)
+    attendance: float = Field(ge=0, le=100)
+    prev_grade: float = Field(ge=0, le=100)
 
 # ---------- API KEY HEADER ----------
 api_key_header = APIKeyHeader(name="X-API-Key")
 
 # ---------- SIMPLE IN-MEMORY RATE LIMITER ----------
 request_tracker = {}
+RATE_LIMIT_SECONDS = 6
 
 # ---------- ENDPOINT 1: SIGNUP (Public) ----------
 @app.post("/signup")
-def signup(username: str, password: str, db: Session = Depends(get_db)):
-    existing_user = db.query(User).filter(User.username == username).first()
+def signup(user_data: SignupInput, db: Session = Depends(get_db)):
+    existing_user = db.query(User).filter(User.username == user_data.username).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Username already exists")
     
+    raw_api_key = generate_api_key()
+    
     new_user = User(
-        username=username,
-        hashed_password=hash_password(password),
-        api_key=generate_api_key()
+        username=user_data.username,
+        hashed_password=hash_password(user_data.password),
+        api_key_hash=hash_api_key(raw_api_key)
     )
     db.add(new_user)
     db.commit()
@@ -55,7 +59,7 @@ def signup(username: str, password: str, db: Session = Depends(get_db)):
     
     return {
         "username": new_user.username,
-        "api_key": new_user.api_key,
+        "api_key": raw_api_key, 
         "message": "User created successfully. Keep your API key secure."
     }
 
@@ -66,34 +70,43 @@ def predict(
     api_key: str = Depends(api_key_header),
     db: Session = Depends(get_db)
 ):
-    # Rate limiting
-    current_time = time.time()
-    if api_key in request_tracker:
-        if current_time - request_tracker[api_key] < 6:
-            raise HTTPException(status_code=429, detail="Too Many Requests")
-    request_tracker[api_key] = current_time
-
-    # Authenticate
+    # 1. Authenticate FIRST (Prevents attackers from filling memory with fake keys)
     user = get_user_by_api_key(db, api_key)
     if not user:
         raise HTTPException(status_code=403, detail="Invalid API Key")
-    
-    # Input validation
-    if input_data.study_hours < 0 or input_data.study_hours > 24:
-        raise HTTPException(status_code=400, detail="study_hours must be between 0 and 24")
-    if input_data.attendance < 0 or input_data.attendance > 100:
-        raise HTTPException(status_code=400, detail="attendance must be between 0 and 100")
-    if input_data.prev_grade < 0 or input_data.prev_grade > 100:
-        raise HTTPException(status_code=400, detail="prev_grade must be between 0 and 100")
 
-    # Run prediction
+    # 2. Rate limit by user.id (Safe, because IDs are bounded by the database)
+    current_time = time.time()
+    
+    # Clean up old entries periodically to prevent memory leaks
+    if len(request_tracker) > 1000:
+        for uid, last_time in list(request_tracker.items()):
+            if current_time - last_time > RATE_LIMIT_SECONDS:
+                del request_tracker[uid]
+
+    if user.id in request_tracker:
+        time_since_last = current_time - request_tracker[user.id]
+        if time_since_last < RATE_LIMIT_SECONDS:
+            wait_time = int(RATE_LIMIT_SECONDS - time_since_last) + 1
+            # Standard HTTP header telling the client to wait
+            raise HTTPException(
+                status_code=429, 
+                detail="Too Many Requests",
+                headers={"Retry-After": str(wait_time)}
+            )
+            
+    request_tracker[user.id] = current_time
+
+    # 3. Run prediction
     features = [[input_data.study_hours, input_data.attendance, input_data.prev_grade]]
     prediction = model.predict(features)[0]
+# Clamp the prediction between 0 and 100
+    prediction = max(0.0, min(100.0, float(prediction)))
     
     # Save to database
     new_pred = Prediction(
         user_id=user.id,
-        input_data=json.dumps(input_data.dict()),
+        input_data=json.dumps(input_data.model_dump()),
         predicted_score=float(prediction)
     )
     db.add(new_pred)
@@ -105,7 +118,7 @@ def predict(
 @app.get("/history")
 def get_history(
     api_key: str = Depends(api_key_header),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     user = get_user_by_api_key(db, api_key)
     if not user:
@@ -115,7 +128,7 @@ def get_history(
         {
             "input_data": json.loads(p.input_data),
             "predicted_score": p.predicted_score,
-            "timestamp": p.timestamp
+            "timestamp": p.timestamp,
         }
         for p in predictions
     ]
