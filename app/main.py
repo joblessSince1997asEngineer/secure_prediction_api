@@ -13,6 +13,10 @@ from app.auth import get_user_by_api_key, hash_password, generate_api_key, hash_
 
 # ---------- APP SETUP ----------
 app = FastAPI(title="Secure Prediction API")
+from app.database import Base, engine
+
+# Create database tables on startup
+Base.metadata.create_all(bind=engine)
 # Serve the static folder
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
