@@ -1,3 +1,5 @@
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field
@@ -11,6 +13,13 @@ from app.auth import get_user_by_api_key, hash_password, generate_api_key, hash_
 
 # ---------- APP SETUP ----------
 app = FastAPI(title="Secure Prediction API")
+# Serve the static folder
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+# Replace the old root route with this one:
+@app.get("/")
+def read_root():
+    return FileResponse('static/index.html')
 
 
 
@@ -135,5 +144,5 @@ def get_history(
 
 # ---------- ENDPOINT 4: ROOT ----------
 @app.get("/")
-def root():
-    return {"message": "Secure Prediction API is running. Go to /docs for documentation."}
+def read_root():
+    return FileResponse('static/index.html')

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Score Predictor</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; display: flex; justify-content: center; padding-top: 50px; background-color: #f0f2f5; }
+        .container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); width: 100%; max-width: 400px; }
+        h2 { margin-top: 0; color: #333; text-align: center; }
+        input { width: 100%; padding: 12px; margin-bottom: 12px; border: 1px solid #ccc; border-radius: 6px; box-sizing: border-box; font-size: 14px; }
+        button { width: 100%; padding: 12px; background-color: #007bff; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 16px; font-weight: bold; transition: background 0.2s; }
+        button:hover { background-color: #0056b3; }
+        #result { margin-top: 20px; padding: 15px; text-align: center; font-size: 18px; font-weight: bold; border-radius: 6px; display: none; }
+        .success { background-color: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .error { background-color: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Score Predictor</h2>
+        
+        <input type="text" id="api-key" placeholder="API Key (starts with sk_live_...)" />
+        <input type="number" id="study-hours" placeholder="Study Hours (0-24)" step="0.1" />
+        <input type="number" id="attendance" placeholder="Attendance (0-100)" step="0.1" />
+        <input type="number" id="prev-grade" placeholder="Previous Grade (0-100)" step="0.1" />
+        
+        <button onclick="predict()">Predict Score</button>
+        <div id="result"></div>
+    </div>
+
+    <script>
+        async function predict() {
+            const apiKey = document.getElementById('api-key').value;
+            const studyHours = parseFloat(document.getElementById('study-hours').value);
+            const attendance = parseFloat(document.getElementById('attendance').value);
+            const prevGrade = parseFloat(document.getElementById('prev-grade').value);
+            const resultDiv = document.getElementById('result');
+
+            // Reset UI
+            resultDiv.style.display = 'none';
+            resultDiv.className = '';
+
+            // Basic validation
+            if (!apiKey || isNaN(studyHours) || isNaN(attendance) || isNaN(prevGrade)) {
+                resultDiv.innerText = "Please fill in all fields with valid numbers.";
+                resultDiv.className = 'error';
+                resultDiv.style.display = 'block';
+                return;
+            }
+
+            try {
+                const response = await fetch('/predict', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-API-Key': apiKey
+                    },
+                    body: JSON.stringify({
+                        study_hours: studyHours,
+                        attendance: attendance,
+                        prev_grade: prevGrade
+                    })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    resultDiv.innerText = `Predicted Score: ${data.prediction.toFixed(2)}`;
+                    resultDiv.className = 'success';
+                } else {
+                    // Show the FastAPI error detail
+                    resultDiv.innerText = `Error: ${data.detail}`;
+                    resultDiv.className = 'error';
+                }
+            } catch (error) {
+                resultDiv.innerText = "An error occurred. Check the console.";
+                resultDiv.className = 'error';
+                console.error(error);
+            }
+            resultDiv.style.display = 'block';
+        }
+    </script>
+</body>
+</html>
